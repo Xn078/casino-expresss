@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, height=device-height, initial-scale=1.0, user-scalable=no, shrink-to-fit=yes">
+    <title>{{{ PRODUCT_NAME }}}</title>
+    <link rel="icon" href="TemplateData/star_red.png">
+    <!-- The game's web page: the game fills whatever space the page is given (an itch.io embed, its fullscreen
+         view, or a whole browser window). While it loads, the title is spelled in the game's cut-out letters on its
+         torn paper strip, and a train of the game's two-storey carriages rolls across the game's own ground and track:
+         how far it has got is how much has loaded. -->
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #1b1c20; }
+      #unity-canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; background: #1b1c20; outline: none; }
+      #loading { position: fixed; inset: 0; overflow: hidden;
+                 background: linear-gradient(rgba(22, 23, 27, .8), rgba(22, 23, 27, .8)), url("TemplateData/bg_steel.png") repeat;
+                 background-size: auto, 256px 256px; }
+      #loading > * { position: absolute; }
+      #rays { left: 50%; top: 40%; width: 130vmin; height: 130vmin; margin: -65vmin 0 0 -65vmin;
+              background: url("TemplateData/rays.png") center / contain no-repeat; opacity: .22; animation: spin 90s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      canvas.ground { display: block; left: 0; }
+      .strip { display: flex; align-items: stretch; filter: drop-shadow(2px 3px 2px rgba(0, 0, 0, .45)); }
+      .strip img.cap { height: 100%; display: block; }
+      .strip .mid { display: flex; align-items: center; background: url("TemplateData/strip_mid.png") 0 0 / 100% 100% no-repeat; }
+      .word { display: flex; align-items: center; white-space: nowrap; }
+      .word img { display: block; }
+      #train { left: 0; will-change: transform; }
+      #train > * { position: absolute; }
+      #train img.car { display: block; animation: rumble .42s steps(2, end) infinite; }
+      @keyframes rumble { 50% { transform: translateY(-1px); } }
+      .coupler { background: #0d0d0f; }
+      #cone { background: linear-gradient(to left, rgba(255, 214, 140, .42), rgba(255, 214, 140, .14) 55%, rgba(255, 214, 140, 0));
+              clip-path: polygon(100% 46%, 0 0, 0 100%, 100% 54%); }
+      #halo { border-radius: 50%; background: radial-gradient(circle, rgba(255, 226, 160, .75), rgba(255, 214, 140, .25) 40%, rgba(255, 214, 140, 0) 70%); }
+      #lamp { border-radius: 50%; background: #fff3cf; box-shadow: 0 0 0 2px #0d0d0f; }
+      #error { display: none; left: 50%; transform: translateX(-50%); width: min(60ch, 86vw); padding: 10px 16px; text-align: center;
+               font: 14px/1.4 "Courier New", Courier, monospace; color: #2a2520; background: #e6d8b8; box-sizing: border-box; }
+    </style>
+  </head>
+  <body>
+    <canvas id="unity-canvas" tabindex="-1"></canvas>
+    <div id="loading">
+      <div id="rays"></div>
+      <canvas id="groundBack" class="ground"></canvas>
+      <canvas id="groundFront" class="ground"></canvas>
+      <div id="bed"></div><div id="sleepers"></div><div id="railTop"></div>
+      <div id="train"></div>
+      <div id="title" class="strip"></div>
+      <div id="loadword" class="word"></div>
+      <div id="error"></div>
+    </div>
+    <script src="Build/{{{ LOADER_FILENAME }}}"></script>
+    <script>
+      var TD = "TemplateData/";
+      var CARS = 4;
+      var progress = 0, shown = 0, lastT = 0;
+      var carW = 300, trainW = 1200, travelling = true;
+
+      // Spells text the way the game does (CollageUI.CutText): letters overlap a little, each one tilts a little
+      // (the same every time), a space is 0.4 of a letter's height, and "*" is a red star.
+      // ink: one character per letter of text, "r" for red letters, anything else for steel.
+      function spell(el, text, ink, h) {
+        el.innerHTML = "";
+        var gap = -2 * h / 64, i = 0;
+        for (var k = 0; k < text.length; k++) {
+          var c = text.charAt(k); i++;
+          if (c == " ") { var sp = document.createElement("span"); sp.style.width = (h * .4) + "px"; sp.style.flex = "none"; el.appendChild(sp); continue; }
+          var img = new Image();
+          if (c == "*") {
+            img.src = TD + "star_red.png";
+            img.style.height = img.style.width = (h * .9) + "px";
+            img.style.transform = "rotate(" + ((i % 3 - 1) * 8) + "deg)";
+          } else {
+            img.src = TD + "letters/" + c + "_" + (ink.charAt(k) == "r" ? "red" : "steel") + ".png";
+            img.style.height = h + "px";
+            img.style.transform = "rotate(" + (((c.charCodeAt(0) * 31 + i * 17) % 7 - 3) * .8) + "deg)";
+          }
+          img.style.marginRight = gap + "px";
+          img.alt = "";
+          el.appendChild(img);
+        }
+      }
+
+      // ---------- the ground, made the way the game makes it (TrainCasino.MakeGround) ----------
+      // Classic gradient noise, standing in for Unity's Mathf.PerlinNoise (0..1 around 0.5).
+      var perm = (function () {
+        var p = [], s = 1234567;
+        for (var i = 0; i < 256; i++) p[i] = i;
+        for (var i = 255; i > 0; i--) { s = (s * 16807) % 2147483647; var j = s % (i + 1), t = p[i]; p[i] = p[j]; p[j] = t; }
+        return p.concat(p);
+      })();
+      function fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+      function grad(h, x, y) { switch (h & 3) { case 0: return x + y; case 1: return -x + y; case 2: return x - y; default: return -x - y; } }
+      function perlin(x, y) {
+        var xi = Math.floor(x) & 255, yi = Math.floor(y) & 255, xf = x - Math.floor(x), yf = y - Math.floor(y), u = fade(xf), v = fade(yf);
+        var aa = perm[perm[xi] + yi], ab = perm[perm[xi] + yi + 1], ba = perm[perm[xi + 1] + yi], bb = perm[perm[xi + 1] + yi + 1];
+        var x1 = grad(aa, xf, yf) + u * (grad(ba, xf - 1, yf) - grad(aa, xf, yf));
+        var x2 = grad(ab, xf, yf - 1) + u * (grad(bb, xf - 1, yf - 1) - grad(ab, xf, yf - 1));
+        return Math.max(0, Math.min(1, .5 + .5 * (x1 + v * (x2 - x1))));
+      }
+      function rng(seed) { var s = seed * 7919 + 17; return function () { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; }; }
+      // A 512 x 128 strip that tiles sideways: soft noise in the base colour, dark rocks and snow flecks, fading out at the top.
+      function groundTile(seed, base, topFade, flecks) {
+        var w = 512, h = 128, c = document.createElement("canvas"); c.width = w; c.height = h;
+        var g = c.getContext("2d"), img = g.createImageData(w, h), d = img.data, o = seed * 13.1;
+        for (var y = 0; y < h; y++) {
+          var v = 1 - y / h;                                   // the game counts rows up from the bottom
+          var a = v > 1 - topFade ? (function (t) { return t * t * (3 - 2 * t); })((1 - v) / topFade) : 1;
+          for (var x = 0; x < w; x++) {
+            var ang = x / w * Math.PI * 2, n = 0, amp = .5, f = 1.5;
+            for (var k = 0; k < 4; k++) { n += amp * perlin(o + Math.cos(ang) * f, o + Math.sin(ang) * f + v * f * 1.6); amp *= .5; f *= 2.1; }
+            var s = .7 + .6 * n, i = (y * w + x) * 4;
+            d[i] = base[0] * s * 255; d[i + 1] = base[1] * s * 255; d[i + 2] = base[2] * s * 255; d[i + 3] = a * 255;
+          }
+        }
+        var r = rng(seed);
+        for (var q = 0; q < 260; q++) {
+          var cx = Math.floor(r() * w), cy = Math.floor(r() * h * (1 - topFade)), rad = 1 + Math.floor(r() * 3), snowy = r() < flecks;
+          for (var dy = -rad; dy <= rad; dy++)
+            for (var dx = -rad * 2; dx <= rad * 2; dx++) {
+              if (Math.floor(dx * dx / 4) + dy * dy > rad * rad) continue;
+              var xx = (cx + dx + w) % w, yy = h - 1 - Math.max(0, Math.min(h - 1, cy + dy)), i = (yy * w + xx) * 4;
+              var to = snowy ? [.55, .58, .64] : [.02, .02, .025], m = snowy ? .6 : .7;
+              for (var ch = 0; ch < 3; ch++) d[i + ch] = d[i + ch] + (to[ch] * 255 - d[i + ch]) * m;
+            }
+        }
+        g.putImageData(img, 0, 0);
+        return c;
+      }
+      var tileBack = null, tileFront = null;
+      // Draws a strip into a full-width canvas, stretched as in the game: 60 units wide, centred.
+      function paintGround(canvas, tile, top, height, fillTo, u, base) {
+        var W = window.innerWidth, ch = Math.max(1, Math.round(fillTo - top));
+        canvas.width = W; canvas.height = ch; canvas.style.top = top + "px"; canvas.style.width = W + "px"; canvas.style.height = ch + "px";
+        var g = canvas.getContext("2d");
+        g.imageSmoothingEnabled = true;
+        if (base) { g.fillStyle = base; g.fillRect(0, Math.max(0, height - 2), W, ch); }   // past the strip's bottom, its darkest shade
+        g.drawImage(tile, W / 2 - 30 * u, 0, 60 * u, height);
+      }
+
+      function px(el, left, bottom, w, h) {
+        el.style.left = left + "px"; el.style.bottom = bottom + "px"; el.style.width = w + "px"; el.style.height = h + "px";
+      }
+      function box(el, left, top, w, h, bg) {
+        el.style.left = left + "px"; el.style.top = top + "px"; el.style.width = w + "px"; el.style.height = h + "px"; if (bg) el.style.background = bg;
+      }
+
+      // Lays the loading screen out for the space there is, round the rail line. The ground and track are the game's
+      // travel scene (TrainCasino.BuildTravel), and the train is built as in TrainCasino.RebuildTrain: in the game's
+      // units (a carriage is 3.2 wide), a 0.12 gap with a coupler across it, and the headlight on the front of the
+      // leading carriage 0.42 up, its beam reaching ahead down the line. The train runs to the left, as in the game.
+      function layout() {
+        var W = window.innerWidth, H = window.innerHeight;
+        carW = Math.round(Math.max(150, Math.min(460, W * .27, H * .46)));
+        var u = carW / 3.2, carH = carW * 423 / 715, rail = Math.round(H * .64);
+
+        // ground behind the track (2.6 tall, centred 0.52 above the rail), then ground in front of it (7.4 tall, its top
+        // 0.08 below the rail) down to the bottom of the page
+        if (!tileBack) { tileBack = groundTile(2, [.11, .105, .115], .35, .08); tileFront = groundTile(3, [.085, .082, .09], .12, .12); }
+        paintGround(document.getElementById("groundBack"), tileBack, rail - 1.82 * u, 2.6 * u, rail + .78 * u, u);
+        paintGround(document.getElementById("groundFront"), tileFront, rail + .08 * u, 7.4 * u, H, u, "rgb(15, 15, 16)");
+        // the track: its dark bed, the sleepers on it, and the rail the wheels run on
+        box(document.getElementById("bed"), 0, rail + .01 * u, W, .12 * u, "rgb(13, 13, 14)");
+        var sl = document.getElementById("sleepers");
+        box(sl, 0, rail + .005 * u, W, .09 * u, "repeating-linear-gradient(to right, rgb(20, 18, 17) 0, rgb(20, 18, 17) " + (.16 * u) + "px, transparent " + (.16 * u) + "px, transparent " + (.45 * u) + "px)");
+        box(document.getElementById("railTop"), 0, rail - .055 * u, W, .05 * u, "rgb(56, 56, 61)");
+
+        // the train, its wheels on the rail
+        var gap = .12 * u;
+        trainW = CARS * carW + (CARS - 1) * gap;
+        var train = document.getElementById("train");
+        train.innerHTML = "";
+        box(train, 0, rail - carH, trainW, carH);
+        var cone = document.createElement("div"); cone.id = "cone";
+        var lampY = .42 * u, coneW = carW * 2.6, coneH = carH * 1.15;
+        px(cone, -coneW + .02 * u, lampY - coneH / 2, coneW, coneH);
+        train.appendChild(cone);
+        for (var i = 0; i < CARS; i++) {
+          var x = i * (carW + gap);
+          if (i > 0) { var cp = document.createElement("div"); cp.className = "coupler"; px(cp, x - gap - .05 * u, .16 * u, gap + .1 * u, .08 * u); train.appendChild(cp); }
+          var car = new Image(); car.src = TD + "train_double.png"; car.className = "car"; car.alt = "";
+          car.style.animationDelay = (-i * .13) + "s";
+          px(car, x, -carW * .002, carW, carH);
+          train.appendChild(car);
+        }
+        var halo = document.createElement("div"); halo.id = "halo";
+        var hs = 1.4 * u; px(halo, .02 * u - hs / 2, lampY - hs / 2, hs, hs); train.appendChild(halo);
+        var lamp = document.createElement("div"); lamp.id = "lamp";
+        var ls = Math.max(5, .13 * u); px(lamp, .02 * u - ls / 2, lampY - ls / 2, ls, ls); train.appendChild(lamp);
+
+        // the title on its paper strip in the sky above the train, LOADING on the ground below it
+        var h = Math.round(Math.max(24, Math.min(84, W * .055, H * .085)));
+        var title = document.getElementById("title");
+        title.innerHTML = "";
+        var l = new Image(); l.src = TD + "strip_left.png"; l.className = "cap"; l.alt = "";
+        var m = document.createElement("div"); m.className = "mid"; m.style.padding = "0 " + (h * .45) + "px";
+        var r = new Image(); r.src = TD + "strip_right.png"; r.className = "cap"; r.alt = "";
+        var words = document.createElement("div"); words.className = "word";
+        spell(words, "CASINO * EXPRESS", "rrrrrr r sssssss", h);
+        m.appendChild(words);
+        title.appendChild(l); title.appendChild(m); title.appendChild(r);
+        title.style.height = (h * 1.4) + "px";
+        title.style.left = "50%"; title.style.transform = "translateX(-50%)";
+        title.style.top = Math.max(6, (rail - carH - 1.82 * u * .3 - h * 1.4) / 2) + "px";
+        var lw = document.getElementById("loadword"), lh = Math.round(h * .6);
+        spell(lw, "LOADING", "sssssss", lh);
+        lw.style.left = "50%"; lw.style.transform = "translateX(-50%)";
+        lw.style.top = (rail + .2 * u + (H - rail - .2 * u - lh) / 2) + "px";
+        document.getElementById("error").style.top = (rail + .3 * u) + "px";
+        place();
+      }
+
+      // How far the train has got: its nose just in from the right edge at the start, gone off the left once loaded.
+      function place() {
+        var W = window.innerWidth, start = W - carW * .6;
+        document.getElementById("train").style.transform = "translateX(" + (start - shown * (start + trainW)) + "px)";
+      }
+      // The train glides to where the loading has got to, rather than jumping when a new figure comes in.
+      function roll(t) {
+        if (!travelling) return;
+        var dt = lastT ? Math.min(.1, (t - lastT) / 1000) : 0; lastT = t;
+        if (shown < progress) { shown = Math.min(progress, shown + Math.max(.02, (progress - shown) * 2.5) * dt); place(); }
+        requestAnimationFrame(roll);
+      }
+      function showError(message) {
+        document.getElementById("loadword").style.display = "none";
+        var e = document.getElementById("error");
+        e.textContent = "The game couldn't start: " + message;
+        e.style.display = "block";
+        document.getElementById("loading").style.display = "block";
+      }
+      layout();
+      window.addEventListener("resize", layout);
+      requestAnimationFrame(roll);
+
+      createUnityInstance(document.getElementById("unity-canvas"), {
+        arguments: [],
+        dataUrl: "Build/{{{ DATA_FILENAME }}}",
+        frameworkUrl: "Build/{{{ FRAMEWORK_FILENAME }}}",
+#if USE_THREADS
+        workerUrl: "Build/{{{ WORKER_FILENAME }}}",
+#endif
+#if USE_WASM
+        codeUrl: "Build/{{{ CODE_FILENAME }}}",
+#endif
+#if SYMBOLS_FILENAME
+        symbolsUrl: "Build/{{{ SYMBOLS_FILENAME }}}",
+#endif
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+        productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+        productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+        showBanner: function (msg, type) { if (type == "error") showError(msg); else console.warn(msg); },
+      }, function (p) { progress = p; }).then(function () {
+        travelling = false;
+        window.removeEventListener("resize", layout);
+        document.getElementById("loading").style.display = "none";
+        document.getElementById("unity-canvas").focus();
+      }).catch(function (message) {
+        travelling = false;
+        showError(message);
+      });
+    </script>
+  </body>
+</html>
